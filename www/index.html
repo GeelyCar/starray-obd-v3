@@ -288,8 +288,8 @@ function setChip(t){const c=$('#chip');c.className='chip'+(live?' ok':'');c.text
 const plug=n=>{const C=window.Capacitor;if(!C)throw new Error('Capacitor not available');if(typeof C.registerPlugin==='function')return C.registerPlugin(n);if(C.Plugins&&C.Plugins[n])return C.Plugins[n];throw new Error('Native plugin '+n+' not found in this build')};
 const isNative=()=>!!(window.Capacitor&&Capacitor.isNativePlatform&&Capacitor.isNativePlatform());
 const u128=n=>'0000'+n.toString(16).padStart(4,'0')+'-0000-1000-8000-00805f9b34fb';
-const toHex=b=>[...b].map(x=>x.toString(16).padStart(2,'0')).join('');
-const fromHex=h=>{let s='';for(let i=0;i+1<h.length;i+=2)s+=String.fromCharCode(parseInt(h.substr(i,2),16));return s};
+const toHex=b=>[...b].map(x=>x.toString(16).padStart(2,'0')).join(' ');
+const fromHex=h=>{h=String(h||'').trim();const p=/\s/.test(h)?h.split(/\s+/):(h.match(/../g)||[]);return p.map(x=>String.fromCharCode(parseInt(x,16)||0)).join('')};
 function bleScan(B){return new Promise(async(resolve,reject)=>{const found=new Map(),t0=Date.now();let h=null,done=false;
  const good=/obd|elm|vlink|v-link|vgate|veepeak|konnwei|carista|viecar|ios|scan|bluedriver|ble|can/i;
  const stop=async()=>{try{await B.stopLEScan()}catch(e){}try{h&&await h.remove()}catch(e){}};
@@ -302,10 +302,12 @@ async function capBle(){const B=plug('BluetoothLe');
  clog('Starting Bluetooth…');await tmo(B.initialize({androidNeverForLocation:false}),30000,'Bluetooth start');
  const dev=await bleScan(B);
  clog('Connecting to '+(dev.name||dev.deviceId)+'…');await tmo(B.connect({deviceId:dev.deviceId}),15000,'Connect');clog('Reading services…');
- const sv=(await B.getServices({deviceId:dev.deviceId})).services||[];let nc,wc;
- for(const s of sv){for(const c of s.characteristics||[]){const p=c.properties||{};if(!nc&&(p.notify||p.indicate))nc={s:s.uuid,c:c.uuid};if(!wc&&(p.write||p.writeWithoutResponse))wc={s:s.uuid,c:c.uuid,nr:!!p.writeWithoutResponse}}if(nc&&wc)break}
- if(!nc||!wc)throw new Error('No serial characteristic on this device');clog('Serial service found ✓');
- const rx=mkRx();await B.addListener(('notification|'+dev.deviceId+'|'+nc.s+'|'+nc.c).replace(/\|([^|]+)\|([^|]+)$/,(m,a,b)=>'|'+a.toLowerCase()+'|'+b.toLowerCase()),e=>rx.feed(fromHex(e.value||'')));
+ const sv=(await B.getServices({deviceId:dev.deviceId})).services||[];let nc,wc;const skip=/^0000(1800|1801|180a)-/i;
+ clog('Services: '+sv.map(x=>x.uuid.slice(4,8)).join(', '));
+ for(const sx of sv){if(skip.test(sx.uuid))continue;let n=null,w=null;for(const c of sx.characteristics||[]){const p=c.properties||{};if(!n&&(p.notify||p.indicate))n={s:sx.uuid,c:c.uuid};if(!w&&(p.writeWithoutResponse||p.write))w={s:sx.uuid,c:c.uuid,nr:!!p.writeWithoutResponse}}if(n&&w){nc=n;wc=w;break}}
+ if(!nc||!wc)for(const sx of sv){if(skip.test(sx.uuid))continue;for(const c of sx.characteristics||[]){const p=c.properties||{};if(!nc&&(p.notify||p.indicate))nc={s:sx.uuid,c:c.uuid};if(!wc&&(p.writeWithoutResponse||p.write))wc={s:sx.uuid,c:c.uuid,nr:!!p.writeWithoutResponse}}}
+ if(!nc||!wc)throw new Error('No serial characteristic on this device');clog('Serial: notify '+nc.c.slice(4,8)+' / write '+wc.c.slice(4,8)+(wc.nr?' (no-response)':'')+' ✓');
+ const rx=mkRx();await B.addListener(('notification|'+dev.deviceId+'|'+nc.s+'|'+nc.c).replace(/\|([^|]+)\|([^|]+)$/,(m,a,b)=>'|'+a.toLowerCase()+'|'+b.toLowerCase()),e=>{const t=fromHex(e.value||'');if(!capBle.seen){capBle.seen=1;clog('First data from adapter ✓')}rx.feed(t)});
  await B.startNotifications({deviceId:dev.deviceId,service:nc.s,characteristic:nc.c});info('Adapter',dev.name||dev.deviceId);
  return{raw:(c,to)=>rx.wait(to,async()=>{const b=new TextEncoder().encode(c+'\r');for(let i=0;i<b.length;i+=20){const v=toHex(b.slice(i,i+20));await B[wc.nr?'writeWithoutResponse':'write']({deviceId:dev.deviceId,service:wc.s,characteristic:wc.c,value:v})}}),close:()=>{try{B.disconnect({deviceId:dev.deviceId})}catch(e){}}}}
 function chooseTransport(opts){const L={ble:['Bluetooth Low Energy (recommended)','Adapters that work with iPhone apps – do NOT pair it in Android settings'],classic:['Bluetooth Classic','Adapter paired in Android Bluetooth settings (PIN 1234/0000)'],serial:['Serial / COM port','Desktop Chrome or Edge with the adapter paired to the computer']};
