@@ -290,9 +290,17 @@ const isNative=()=>!!(window.Capacitor&&Capacitor.isNativePlatform&&Capacitor.is
 const u128=n=>'0000'+n.toString(16).padStart(4,'0')+'-0000-1000-8000-00805f9b34fb';
 const toHex=b=>[...b].map(x=>x.toString(16).padStart(2,'0')).join('');
 const fromHex=h=>{let s='';for(let i=0;i+1<h.length;i+=2)s+=String.fromCharCode(parseInt(h.substr(i,2),16));return s};
+function bleScan(B){return new Promise(async(resolve,reject)=>{const found=new Map(),t0=Date.now();let h=null,done=false;
+ const good=/obd|elm|vlink|v-link|vgate|veepeak|konnwei|carista|viecar|ios|scan|bluedriver|ble|can/i;
+ const stop=async()=>{try{await B.stopLEScan()}catch(e){}try{h&&await h.remove()}catch(e){}};
+ const render=()=>{if(done)return;const L=[...found.values()].sort((a,b)=>(good.test(b.name)-good.test(a.name))||(b.rssi-a.rssi));
+  openSheet(`<h2 style="margin-top:0">Scanning for your adapter…</h2><div class="hint" style="margin-bottom:10px">${L.length?L.length+' Bluetooth device(s) nearby. Tap yours (often named OBDII, vLinker, IOS-Vlink…).':'Nothing yet… make sure the adapter is plugged in with ignition on, not connected to another phone/app, and Location is ON.'}</div>`+L.slice(0,25).map(d=>`<div class="ecu"><div class="in"><b>${esc(d.name||'(no name)')}</b><small>${esc(d.id)} · signal ${d.rssi}</small></div><button class="btn s" data-id="${esc(d.id)}">Use</button></div>`).join('')+'<div class="row" style="margin-top:10px"><button class="btn g" data-x="rescan">Rescan</button><button class="btn g" data-x="cancel">Cancel</button></div>',async b=>{if(b.dataset.id){done=true;await stop();clog('Selected '+(found.get(b.dataset.id).name||b.dataset.id));resolve({deviceId:b.dataset.id,name:found.get(b.dataset.id).name});showConn()}else if(b.dataset.x==='cancel'){done=true;await stop();closeSheet();reject(new Error('Cancelled'))}else if(b.dataset.x==='rescan'){found.clear();render()}},()=>{if(!done){done=true;stop();reject(new Error('Cancelled'))}})};
+ try{h=await B.addListener('onScanResult',r=>{const d=r.device||{},id=d.deviceId;if(!id)return;const nm=d.name||r.localName||'';const n=!found.has(id);found.set(id,{id,name:nm,rssi:r.rssi});if(n){clog('Found '+(nm||'(no name)')+' '+id);render()}});
+  await B.requestLEScan({allowDuplicates:false});clog('Scanning…');render();setTimeout(()=>{if(!done&&!found.size)clog('No devices after 15 s – check Location ON, adapter not connected elsewhere')},15000)}catch(e){done=true;reject(new Error('Scan failed: '+(e.message||e)))}})}
 async function capBle(){const B=plug('BluetoothLe');
- clog('Starting Bluetooth (allow Nearby devices if asked)…');await tmo(B.initialize({androidNeverForLocation:true}),30000,'Bluetooth start');
- clog('Pick your adapter from the list…');const dev=await B.requestDevice({optionalServices:[0xfff0,0xffe0,0x18f0,0xae00,0xfee0,0xff00].map(u128).concat(['e7810a71-73ae-499d-8c15-faa9aef0c3f2'])});
+ clog('Requesting permissions (Nearby devices + Location – tap Allow)…');await tmo(perms(),30000,'Permission request').catch(e=>clog('! '+e.message));
+ clog('Starting Bluetooth…');await tmo(B.initialize({androidNeverForLocation:false}),30000,'Bluetooth start');
+ const dev=await bleScan(B);
  clog('Connecting to '+(dev.name||dev.deviceId)+'…');await tmo(B.connect({deviceId:dev.deviceId}),15000,'Connect');clog('Reading services…');
  const sv=(await B.getServices({deviceId:dev.deviceId})).services||[];let nc,wc;
  for(const s of sv){for(const c of s.characteristics||[]){const p=c.properties||{};if(!nc&&(p.notify||p.indicate))nc={s:s.uuid,c:c.uuid};if(!wc&&(p.write||p.writeWithoutResponse))wc={s:s.uuid,c:c.uuid,nr:!!p.writeWithoutResponse}}if(nc&&wc)break}
