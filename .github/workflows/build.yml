@@ -10,6 +10,8 @@ jobs:
       - uses: actions/setup-java@v4
         with: {distribution: temurin, java-version: 17}
       - run: npm install
+      - name: Bundle Capacitor JS for plain-JS app
+        run: cp node_modules/@capacitor/core/dist/capacitor.js www/capacitor.js || echo no-capacitor-js
       - run: npx cap add android
       - run: npx cap sync android
       - name: Add Bluetooth permissions
