@@ -134,7 +134,7 @@ label.t{display:flex;justify-content:space-between;align-items:center;gap:10px;p
 <section class="page" id="p-deep">
  <div class="card"><h2>Deep scan — read-only</h2>
   <div class="hint">Finds modules beyond the engine ECU and reads their hidden identification data and fault codes. Only read requests are sent: nothing is written, cleared or reprogrammed. What answers depends on your car and adapter.</div>
-  <div class="prog"><i id="pg"></i></div><div class="hint" id="pgt">Idle</div><div class="row" style="margin-top:8px"><button class="btn" id="bFind">1 · Find modules</button><button class="btn g" id="bBrute">2 · Hidden Mode 01 PIDs</button><button class="btn r s" id="bStop">Stop</button></div>
+  <div class="prog"><i id="pg"></i></div><div class="hint" id="pgt">Idle</div><div class="row" style="margin-top:8px"><button class="btn" id="bFind">1 · Find modules</button><button class="btn g" id="bBrute">2 · Hidden Mode 01 PIDs</button><button class="btn g" id="bHunt">3 · Other buses &amp; addresses</button><button class="btn r s" id="bStop">Stop</button></div>
   <label class="t"><span class="hint">Wide search (700–7DF, slower)</span><input type="checkbox" id="wide"></label><label class="t"><span class="hint">Try extended session (10 03) before reading</span><input type="checkbox" id="xsess"></label></div>
  <div class="card"><h2>Modules found</h2><div id="ecus" class="hint">None yet.</div></div>
  <div class="card"><h2>Data-ID scan (Mode 22)</h2>
@@ -274,11 +274,23 @@ async function serialT(){
  return{raw:(c,to)=>rx.wait(to,()=>wr.write(new TextEncoder().encode(c+'\r'))),close:async()=>{try{wr.releaseLock();await port.close()}catch(e){}}}}
 function chooseTransport(){return new Promise(res=>{openSheet('<h2 style="margin-top:0">How is your adapter paired?</h2><div class="ecu"><div class="in"><b>Classic Bluetooth (most ELM327)</b><small>Paired in your computer’s Bluetooth settings → shows as a COM / serial port</small></div><button class="btn s" data-h="serial">Use</button></div><div class="ecu"><div class="in"><b>Bluetooth Low Energy</b><small>Adapters like Vgate iCar Pro BLE, OBDLink CX</small></div><button class="btn s" data-h="ble">Use</button></div>',b=>{if(b.dataset.h){res(b.dataset.h);showConn()}},()=>res('x'))})}
 async function ble(){
- const dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[0xfff0,0xffe0,0x18f0,0xae00,0xfee0,0xff00,'e7810a71-73ae-499d-8c15-faa9aef0c3f2']});
+ const U16=[0xfff0,0xffe0,0xffe5,0x18f0,0xae00,0xfee0,0xff00,0xffd0,0xffc0,0xffb0],
+  SV=U16.map(n=>'0000'+n.toString(16).padStart(4,'0')+'-0000-1000-8000-00805f9b34fb').concat(['e7810a71-73ae-499d-8c15-faa9aef0c3f2','6e400001-b5a3-f393-e0a9-e50e24dcca9e','49535343-fe7d-4ae5-8fa9-9fafd205e455']);
+ clog('Opening device picker…');
+ let dev;try{dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:SV})}
+ catch(e){clog('Picker error: '+(e.name||'')+' '+(e.message||e));throw new Error('Device picker failed: '+(e.name||'')+' '+(e.message||e))}
+ clog('Picked: '+(dev.name||'(no name)'));
  dev.addEventListener('gattserverdisconnected',()=>{if(live){live=false;setChip()}});
- const srv=await dev.gatt.connect();let nc,wc;
- for(const s of await srv.getPrimaryServices()){for(const c of await s.getCharacteristics()){if(!nc&&(c.properties.notify||c.properties.indicate))nc=c;if(!wc&&(c.properties.write||c.properties.writeWithoutResponse))wc=c}if(nc&&wc)break}
- if(!nc||!wc)throw new Error('No serial characteristic – adapter is probably classic Bluetooth');
+ let srv;try{srv=await tmo(dev.gatt.connect(),20000,'GATT connect')}catch(e){throw new Error('GATT connect failed: '+(e.name||'')+' '+(e.message||e))}
+ clog('GATT connected, looking for services…');
+ let svcs=[];try{svcs=await srv.getPrimaryServices()}catch(e){clog('getPrimaryServices: '+(e.name||'')+' '+(e.message||e))}
+ if(!svcs.length){for(const u of SV){try{svcs.push(await srv.getPrimaryService(u))}catch(e){}}}
+ clog('Services: '+(svcs.map(x=>x.uuid.slice(4,8)).join(', ')||'none'));
+ let nc,wc;
+ for(const sv of svcs){if(/^0000(1800|1801|180a)-/i.test(sv.uuid))continue;let cs=[];try{cs=await sv.getCharacteristics()}catch(e){continue}
+  for(const c of cs){if(!nc&&(c.properties.notify||c.properties.indicate))nc=c;if(!wc&&(c.properties.write||c.properties.writeWithoutResponse))wc=c}if(nc&&wc)break}
+ if(!nc||!wc)throw new Error('No serial characteristic found – adapter is probably classic Bluetooth');
+ clog('Using notify '+nc.uuid.slice(4,8)+' / write '+wc.uuid.slice(4,8));
  await nc.startNotifications();const rx=mkRx(),dec=new TextDecoder();nc.addEventListener('characteristicvaluechanged',e=>rx.feed(dec.decode(e.target.value)));
  info('Adapter',dev.name||'BLE');
  return{raw:(c,to)=>rx.wait(to,async()=>{const b=new TextEncoder().encode(c+'\r');for(let i=0;i<b.length;i+=20){const p=b.slice(i,i+20);wc.properties.writeWithoutResponse?await wc.writeValueWithoutResponse(p):await wc.writeValue(p)}}),close:()=>{try{dev.gatt.disconnect()}catch(e){}}}}
@@ -630,6 +642,48 @@ $('#sHow').value=CFG.how;$('#sHow').onchange=e=>{CFG.how=e.target.value;save()};
 $('#bSend').onclick=async()=>{const c=$('#cmd').value.trim().toUpperCase();if(!c)return;if(!live)return toast('Connect first');$('#cmd').value='';await send(c,5000);rTerm()};
 $('#cmd').onkeydown=e=>{if(e.key==='Enter')$('#bSend').click()};
 document.querySelector('#p-more .chips').onclick=e=>{const b=e.target.closest('button');if(b){$('#cmd').value=b.dataset.c;$('#bSend').click()}};
+
+/* ---- 3 · Other buses: functional UDS broadcast, 29-bit CAN, 250 kbit ---- */
+function frames29(r){const out={};const L=r.toUpperCase().split(/[\r\n]+/).map(s=>s.replace(/\s/g,'')).filter(s=>/^[0-9A-F]{11,}$/.test(s));
+ for(const s of L){const id=s.slice(0,8),d=s.slice(8),pci=parseInt(d.slice(0,2),16),t=pci>>4;const o=out[id]||(out[id]={len:0,h:''});
+  if(t===0)o.h+=d.slice(2,2+(pci&15)*2);else if(t===1){o.len=((pci&15)<<8)|parseInt(d.slice(2,4),16);o.h+=d.slice(4)}else if(t===2)o.h+=d.slice(2)}
+ const res={};for(const id in out){const o=out[id];res[id]=o.len?o.h.slice(0,o.len*2):o.h}return res}
+$('#bHunt').onclick=()=>{S.cancel=false;hold(async()=>{
+ const found=new Set();let restoreNeeded=false;
+ try{
+  hit('HUNT','── Other buses & addresses (read-only) ──');
+  /* A. functional UDS broadcast on the normal 11-bit bus */
+  prog(.02,'Functional UDS broadcast…');
+  await send('ATH1');await send('ATST64');await send('ATSH7DF');await send('ATAR');
+  for(const [c,n] of [['3E00','Tester present'],['1001','Default session'],['22F190','VIN (DID F190)'],['22F187','Part number (F187)'],['22F18C','Serial number (F18C)'],['22F194','Software number (F194)'],['22F1A0','F1A0'],['190209','Fault memory 19 02'],['22DD01','Odometer-type DID DD01'],['22F40D','Speed DID']]){
+   if(S.cancel)break;const fr=frames(await send(c,1800));const ids=Object.keys(fr);
+   if(ids.length){hit('7DF '+c,n+' answered by '+ids.map(i=>i+' ('+fr[i].slice(0,24)+')').join(', '));ids.forEach(i=>{if(i!=='7E8'&&i!=='7E9')found.add(i)})}}
+  if(!found.size)hit('7DF','No module answered a functional UDS request');
+  /* B. other CAN flavours */
+  restoreNeeded=true;
+  const P=[['7','CAN 29-bit / 500 kbit'],['9','CAN 29-bit / 250 kbit'],['8','CAN 11-bit / 250 kbit']];
+  for(let k=0;k<P.length&&!S.cancel;k++){const [p,name]=P[k];
+   prog(.15+k*.28,'Trying '+name+'…');
+   const ok=await send('ATSP'+p);
+   if(!/OK/.test(ok)){hit('ATSP'+p,name+': adapter refused this protocol');continue}
+   await send('ATH1');await send('ATST19');
+   const t=await send('0100',5000);const bad=/ERROR|UNABLE|BUS|STOPPED/i.test(t);
+   hit('ATSP'+p,name+': '+(bad?'bus did not respond (wrong speed or not wired)':/NO DATA/i.test(t)?'bus alive, no OBD answer':'ANSWER: '+t.replace(/\s+/g,' ').slice(0,60)));
+   if(bad){continue}
+   if(p==='8'){ /* 11-bit: probe every address with tester present */
+     await send('ATSH7DF');for(let a=0x700;a<=0x7DF&&!S.cancel;a++){const tx=hex3(a);prog(.15+k*.28+.2*(a-0x700)/0xE0,name+' · '+tx);await send('ATSH'+tx);const fr=frames(await send('3E00',350));const id=Object.keys(fr)[0];if(id&&/^(7E00|7F3E)/.test(fr[id])){hit(tx,name+' module answers on '+id);found.add(id)}}
+     continue}
+   /* 29-bit: scan physical addresses 18DAxxF1 */
+   await send('ATCP18');
+   for(let a=0;a<=0xFF&&!S.cancel;a++){const xx=a.toString(16).toUpperCase().padStart(2,'0');prog(.15+k*.28+.25*a/255,name+' · 18DA'+xx+'F1');
+    await send('ATSHDA'+xx+'F1');const fr=frames29(await send('3E00',300));
+    for(const id in fr)if(/^(7E00|7F3E)/.test(fr[id])||fr[id].startsWith('7F')){hit('18DA'+xx+'F1',name+' module answers on '+id+' ('+fr[id].slice(0,20)+')');found.add(id)}}
+  }
+  hit('HUNT',S.cancel?'Stopped':found.size?found.size+' extra answer(s) found – see lines above':'Nothing else answers on any bus reachable through this adapter. The car’s gateway hides the other modules (TPMS, A/C, 360 camera, radar, BCM, oil/maintenance).');
+ }finally{
+  if(restoreNeeded){try{await send('ATSP0');await send('ATH0');await send('ATSH7DF');await send('ATST32');const t=await send('0100',9000);hit('RESTORE',/41\s?00/.test(t.replace(/\s/g,'').replace(/^.*?(4100)/,'$1'))||/4100/.test(t.replace(/\s/g,''))?'Adapter back on the normal car bus':'Could not re-detect the car – tap Disconnect, then Connect again')}catch(e){}}
+  prog(1,S.cancel?'Stopped':'Done');
+ }})};
 $('#bDef').onclick=()=>{if(live)hold(async()=>{toast('Header and filters restored')})};
 $('#bConn').onclick=connect;$('#bDemo').onclick=startDemo;
 
@@ -658,8 +712,8 @@ function ext(c){if(c.startsWith('3E00'))return'7E00';if(c.startsWith('22'))retur
 function fmtH(id,h){const n=h.length/2;if(n<=7)return id+hex2(n)+h;const o=[id+'1'+(n>>8).toString(16).toUpperCase()+hex2(n&255)+h.slice(0,12)];for(let p=6,i=1;p<n;p+=7,i++)o.push(id+'2'+(i%16).toString(16).toUpperCase()+h.slice(p*2,(p+7)*2));return o.join('\r')}
 function isotp(h){const n=h.length/2;if(n<=7)return h;const o=[hex3(n)];for(let p=0,c=0;p<n;c++){const len=c?7:6;o.push((c%16).toString(16).toUpperCase()+':'+h.slice(p*2,(p+len)*2));p+=len}return o.join('\r')}
 function simElm(c){c=c.replace(/\s/g,'').toUpperCase();
- if(c.startsWith('AT')){if(c==='ATZ')return'ELM327 v2.1';if(c==='ATI')return'ELM327 v2.1';if(c==='ATRV')return(13.4+Math.random()*.1).toFixed(1)+'V';if(c==='ATDP')return'AUTO, ISO 15765-4 (CAN 11/500)';if(c==='ATH1')sim.h=true;if(c==='ATH0')sim.h=false;if(c.startsWith('ATSH'))sim.hdr=c.slice(4);return'OK'}
- const w=wave(),H=sim.hdr,tg=H==='7DF'?[['7E8',eng],['7E9',tcm]]:({'7E0':[['7E8',eng]],'7E1':[['7E9',tcm]],'7B0':[['7B8',ext]],'7A0':[['7A8',ext]]}[H]||[]);const R=[];
+ if(c.startsWith('AT')){if(c==='ATZ')return'ELM327 v2.1';if(c==='ATI')return'ELM327 v2.1';if(c==='ATRV')return(13.4+Math.random()*.1).toFixed(1)+'V';if(c==='ATDP')return'AUTO, ISO 15765-4 (CAN 11/500)';if(c.startsWith('ATSP'))sim.p=c[4];if(c==='ATH1')sim.h=true;if(c==='ATH0')sim.h=false;if(c.startsWith('ATSH'))sim.hdr=c.slice(4);return'OK'}
+ if(sim.p&&'789'.includes(sim.p))return'NO DATA';const w=wave(),H=sim.hdr,tg=H==='7DF'?[['7E8',eng],['7E9',tcm]]:({'7E0':[['7E8',eng]],'7E1':[['7E9',tcm]],'7B0':[['7B8',ext]],'7A0':[['7A8',ext]]}[H]||[]);const R=[];
  for(const [id,fn] of tg){const h=fn(c,w);if(h)R.push([id,h])}
  if(!R.length)return'NO DATA';return R.map(([id,h])=>sim.h?fmtH(id,h):isotp(h)).join('\r')}
 async function startDemo(){if(live)await disconnect();demo=true;T={raw:async c=>{await sleep(18+Math.random()*22);return simElm(c)},close(){}};live=true;info('Adapter','Simulated ELM327 (demo)');await initElm()}
