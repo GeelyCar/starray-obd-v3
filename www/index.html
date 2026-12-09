@@ -649,7 +649,7 @@ function frames29(r){const out={};const L=r.toUpperCase().split(/[\r\n]+/).map(s
   if(t===0)o.h+=d.slice(2,2+(pci&15)*2);else if(t===1){o.len=((pci&15)<<8)|parseInt(d.slice(2,4),16);o.h+=d.slice(4)}else if(t===2)o.h+=d.slice(2)}
  const res={};for(const id in out){const o=out[id];res[id]=o.len?o.h.slice(0,o.len*2):o.h}return res}
 $('#bHunt').onclick=()=>{S.cancel=false;hold(async()=>{
- const found=new Set();let restoreNeeded=false;
+ const found=new Set();let restoreNeeded=false,anyAns=false;
  try{
   hit('HUNT','── Other buses & addresses (read-only) ──');
   /* A. functional UDS broadcast on the normal 11-bit bus */
@@ -657,8 +657,8 @@ $('#bHunt').onclick=()=>{S.cancel=false;hold(async()=>{
   await send('ATH1');await send('ATST64');await send('ATSH7DF');await send('ATAR');
   for(const [c,n] of [['3E00','Tester present'],['1001','Default session'],['22F190','VIN (DID F190)'],['22F187','Part number (F187)'],['22F18C','Serial number (F18C)'],['22F194','Software number (F194)'],['22F1A0','F1A0'],['190209','Fault memory 19 02'],['22DD01','Odometer-type DID DD01'],['22F40D','Speed DID']]){
    if(S.cancel)break;const fr=frames(await send(c,1800));const ids=Object.keys(fr);
-   if(ids.length){hit('7DF '+c,n+' answered by '+ids.map(i=>i+' ('+fr[i].slice(0,24)+')').join(', '));ids.forEach(i=>{if(i!=='7E8'&&i!=='7E9')found.add(i)})}}
-  if(!found.size)hit('7DF','No module answered a functional UDS request');
+   if(ids.length){anyAns=true;hit('7DF '+c,n+' answered by '+ids.map(i=>i+' ('+fr[i].slice(0,24)+')').join(', '));ids.forEach(i=>{if(i!=='7E8'&&i!=='7E9')found.add(i)})}}
+  if(!anyAns)hit('7DF','No module answered a functional UDS request');
   /* B. other CAN flavours */
   restoreNeeded=true;
   const P=[['7','CAN 29-bit / 500 kbit'],['9','CAN 29-bit / 250 kbit'],['8','CAN 11-bit / 250 kbit']];
@@ -668,14 +668,14 @@ $('#bHunt').onclick=()=>{S.cancel=false;hold(async()=>{
    if(!/OK/.test(ok)){hit('ATSP'+p,name+': adapter refused this protocol');continue}
    await send('ATH1');await send('ATST19');
    const t=await send('0100',5000);const bad=/ERROR|UNABLE|BUS|STOPPED/i.test(t);
-   hit('ATSP'+p,name+': '+(bad?'bus did not respond (wrong speed or not wired)':/NO DATA/i.test(t)?'bus alive, no OBD answer':'ANSWER: '+t.replace(/\s+/g,' ').slice(0,60)));
-   if(bad){continue}
+   hit('ATSP'+p,name+': '+(bad?(p==='7'?'no OBD answer (expected) – scanning addresses anyway':'no answer (wrong speed or not wired) – skipped'):/NO DATA/i.test(t)?'bus alive, no OBD answer':'ANSWER: '+t.replace(/\s+/g,' ').slice(0,60)));
+   if(bad&&p!=='7'){continue}
    if(p==='8'){ /* 11-bit: probe every address with tester present */
      await send('ATSH7DF');for(let a=0x700;a<=0x7DF&&!S.cancel;a++){const tx=hex3(a);prog(.15+k*.28+.2*(a-0x700)/0xE0,name+' · '+tx);await send('ATSH'+tx);const fr=frames(await send('3E00',350));const id=Object.keys(fr)[0];if(id&&/^(7E00|7F3E)/.test(fr[id])){hit(tx,name+' module answers on '+id);found.add(id)}}
      continue}
    /* 29-bit: scan physical addresses 18DAxxF1 */
    await send('ATCP18');
-   for(let a=0;a<=0xFF&&!S.cancel;a++){const xx=a.toString(16).toUpperCase().padStart(2,'0');prog(.15+k*.28+.25*a/255,name+' · 18DA'+xx+'F1');
+   let tt=Date.now(),slow=false;for(let a=0;a<=0xFF&&!S.cancel;a++){if(a===3){if((Date.now()-tt)/3>2500){slow=true;hit('18DAxxF1','Each probe takes >2.5 s on this adapter – address scan skipped');break}}const xx=a.toString(16).toUpperCase().padStart(2,'0');prog(.15+k*.28+.25*a/255,name+' · 18DA'+xx+'F1');
     await send('ATSHDA'+xx+'F1');const fr=frames29(await send('3E00',300));
     for(const id in fr)if(/^(7E00|7F3E)/.test(fr[id])||fr[id].startsWith('7F')){hit('18DA'+xx+'F1',name+' module answers on '+id+' ('+fr[id].slice(0,20)+')');found.add(id)}}
   }
